@@ -1,6 +1,13 @@
 streamlit
 pypdf
+langchain-cohere
+langchain-core
+langchain-text-splitters
+langgraph
 langchain-groq
 groq
 pydantic
 python-dotenv
+scikit-learn==1.10.0
+pandas
+joblib
