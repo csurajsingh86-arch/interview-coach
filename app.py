@@ -246,7 +246,7 @@ def build_coach_tools(
         try:
             result = run_job_match(job_description.strip(), resume_skills, api_key)
         except APIError as error:
-            if is_groq_rate_limit(error):
+            if is_rate_limit_error(error):
                 return "Groq is busy. Wait a minute, then try the job comparison again."
             return f"Job comparison failed: {str(error)[:180]}"
         except ValidationError as error:
@@ -306,6 +306,8 @@ def build_coach_tools(
         try:
             chunks = notes_index["vector_store"].similarity_search(query.strip(), k=3)
         except CohereApiError as error:
+            if is_rate_limit_error(error):
+                return "Cohere is busy. Wait a minute, then try searching the notes again."
             return f"Notes search failed: {str(error)[:180]}"
         if not chunks:
             return "No relevant note excerpts were found."
@@ -504,7 +506,7 @@ def request_job_match(job_text: str, resume_skills: list[str]) -> None:
     try:
         job_match = run_job_match(job_text, resume_skills, api_key)
     except APIError as error:
-        st.error(f"Could not analyze the job description: {error}")
+        show_groq_error(error, "Could not analyze the job description")
     except ValidationError as error:
         st.error(f"Groq returned invalid job requirements: {error}")
     else:
@@ -799,18 +801,28 @@ def render_mock_feedback(feedback: dict) -> None:
     st.text(feedback["better_sample_answer"])
 
 
-def is_groq_rate_limit(error: APIError) -> bool:
+def is_rate_limit_error(error: Exception) -> bool:
     status_code = getattr(error, "status_code", None)
     if status_code is None:
         status_code = getattr(getattr(error, "response", None), "status_code", None)
     return status_code == 429
 
 
-def show_mock_groq_error(error: APIError) -> None:
-    if is_groq_rate_limit(error):
+def show_groq_error(
+    error: APIError,
+    context: str = "The Groq request failed",
+) -> None:
+    if is_rate_limit_error(error):
         st.warning("Groq is busy right now. Please wait a minute and try again.")
     else:
-        st.error(f"The Groq request failed: {error}")
+        st.error(f"{context}: {error}")
+
+
+def show_cohere_error(error: CohereApiError, context: str) -> None:
+    if is_rate_limit_error(error):
+        st.warning("Cohere is busy right now. Please wait a minute and try again.")
+    else:
+        st.error(f"{context}: {error}")
 
 
 def render_mock_test_summary(interview: dict) -> None:
@@ -1027,7 +1039,7 @@ if extract_clicked:
     else:
         try:
             resume_text = read_resume_text(uploaded_file)
-        except PdfReadError as error:
+        except (PdfReadError, ValueError) as error:
             st.error(f"Could not read this PDF: {error}")
         else:
             if not resume_text:
@@ -1042,7 +1054,7 @@ if extract_clicked:
                     try:
                         details = extract_resume_details(resume_text, api_key)
                     except APIError as error:
-                        st.error(f"The Groq request failed: {error}")
+                        show_groq_error(error)
                     except ValidationError as error:
                         st.error(
                             f"Groq returned resume data in an invalid format: {error}"
@@ -1076,8 +1088,9 @@ if extract_clicked:
                                     api_key,
                                 )
                             except APIError as error:
-                                st.error(
-                                    f"Could not analyze the job description: {error}"
+                                show_groq_error(
+                                    error,
+                                    "Could not analyze the job description",
                                 )
                             except ValidationError as error:
                                 st.error(
@@ -1130,7 +1143,7 @@ with role_predictor_tab:
         else:
             try:
                 resume_text = read_resume_text(uploaded_file)
-            except PdfReadError as error:
+            except (PdfReadError, ValueError) as error:
                 st.error(f"Could not read this PDF: {error}")
             else:
                 cleaned_resume = clean(resume_text)
@@ -1463,7 +1476,7 @@ with mock_interview_tab:
             try:
                 first_batch = generate_mock_question_batch(new_interview, api_key)
             except APIError as error:
-                show_mock_groq_error(error)
+                show_groq_error(error)
             except ValidationError as error:
                 st.error(f"Groq returned invalid interview questions: {error}")
             except InvalidMockQuestionBatch as error:
@@ -1526,10 +1539,10 @@ with mock_interview_tab:
                     except APIError as error:
                         interview["batch_retry_pending"] = True
                         interview["batch_retry_reason"] = (
-                            "rate_limit" if is_groq_rate_limit(error) else "other"
+                            "rate_limit" if is_rate_limit_error(error) else "other"
                         )
                         st.session_state["mock_interview"] = interview
-                        if not is_groq_rate_limit(error):
+                        if not is_rate_limit_error(error):
                             st.error(f"The Groq request failed: {error}")
                     except ValidationError as error:
                         interview["batch_retry_pending"] = True
@@ -1646,7 +1659,7 @@ with mock_interview_tab:
                                     api_key,
                                 )
                             except APIError as error:
-                                show_mock_groq_error(error)
+                                show_groq_error(error)
                             except ValidationError as error:
                                 st.error(
                                     f"Groq returned invalid interview feedback: {error}"
@@ -1751,7 +1764,10 @@ with ask_my_notes_tab:
                                 cohere_api_key,
                             )
                         except CohereApiError as error:
-                            st.error(f"Could not embed notes with Cohere: {error}")
+                            show_cohere_error(
+                                error,
+                                "Could not embed notes with Cohere",
+                            )
                         except ValueError as error:
                             st.error(f"Could not prepare notes for search: {error}")
                         else:
@@ -1793,7 +1809,10 @@ with ask_my_notes_tab:
                             "vector_store"
                         ].similarity_search(question, k=4)
                     except CohereApiError as error:
-                        st.error(f"Could not search the notes with Cohere: {error}")
+                        show_cohere_error(
+                            error,
+                            "Could not search the notes with Cohere",
+                        )
                     else:
                         if not retrieved_chunks:
                             st.info("I couldn't find an answer in the uploaded notes.")
@@ -1805,7 +1824,7 @@ with ask_my_notes_tab:
                                     groq_api_key,
                                 )
                             except APIError as error:
-                                st.error(f"Could not answer from the notes: {error}")
+                                show_groq_error(error, "Could not answer from the notes")
                             except ValidationError as error:
                                 st.error(
                                     "Groq returned an invalid answer format: "
@@ -1859,8 +1878,12 @@ with coach_agent_tab:
         "What would you like help with?",
         key="coach_agent_input",
     )
+    if coach_prompt is not None and not coach_prompt.strip():
+        st.warning("Enter a question for the coach.")
+        coach_prompt = None
     if coach_prompt:
         api_key = os.getenv("GROQ_API_KEY")
+        coach_prompt = coach_prompt.strip()
         coach_history.append({"role": "user", "content": coach_prompt})
         if not api_key:
             answer = "GROQ_API_KEY is missing. Add it to your .env file."
@@ -1910,7 +1933,7 @@ with coach_agent_tab:
             except APIError as error:
                 answer = (
                     "Groq is busy. Please wait a minute and try again."
-                    if is_groq_rate_limit(error)
+                    if is_rate_limit_error(error)
                     else f"The coach request failed: {error}"
                 )
                 tools_used = sorted(used_tools)
